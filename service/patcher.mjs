@@ -203,6 +203,28 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
           patchedAt: new Date().toISOString(),
         };
       }
+    } else if (state.main?.backupName) {
+      // Dictionary update: regenerate the patched chunk from the original
+      // backup so new/changed translations reach an already-patched file.
+      try {
+        const backupBytes = fs.readFileSync(path.join(backupDir, state.main.backupName));
+        const { source: regenerated, stats } = transformChunk(backupBytes.toString('utf8'), pick);
+        if (sha256(Buffer.from(regenerated, 'utf8')) !== currentHash) {
+          atomicWrite(mainPath, regenerated);
+          coverage = {
+            distinctKeys: stats.distinctKeys,
+            ruKeys: stats.ruKeys.size,
+            enKeys: stats.enKeys.size,
+            ukLeft: stats.distinctKeys - stats.ruKeys.size - stats.enKeys.size,
+          };
+          state.main = {
+            ...state.main,
+            patchedHash: sha256(Buffer.from(regenerated, 'utf8')),
+            coverage,
+            patchedAt: new Date().toISOString(),
+          };
+        }
+      } catch { /* backup gone: keep current patched file as-is */ }
     }
 
     if (eggs) {
