@@ -85,5 +85,17 @@
   "Непрочитані: {count}": "Непрочтено: {count}",
   "очікування": "ожидание",
   "Зменшити": "Убавить",
-  "Вийти з OpenChamber": "Выход"
+  "Вийти з OpenChamber": "Выход",
+  "Нова сесія": "New Session",
+  "Копіювати": "Copy",
+  "Сховати інші": "Hide Others",
+  "Копіювати зображення": "Copy Image",
+  "Копіювати адресу зображення": "Copy Image Address",
+  "Зберегти відео": "Save Video",
+  "Зберегти відео як…": "Save Video As…",
+  "Сесії": "Sessions",
+  "Сесія": "Session",
+  "{count} сесія": "{count} Session",
+  "{count} сесії": "{count} Sessions",
+  "{count} сесій": "{count} Sessions"
 }

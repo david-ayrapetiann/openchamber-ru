@@ -192,7 +192,10 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
     const asarPath = locateAsar(assetsDir);
     if (!asarPath) return { patched: false, count: 0 };
     const buffer = fs.readFileSync(asarPath);
-    const patches = [];
+    // Keep patches from earlier applies (expanded dictionaries): restore
+    // must be able to roll back every byte we ever changed in this asar.
+    const patches = state.asar?.file === path.basename(asarPath) ? [...state.asar.patches] : [];
+    const knownOffsets = new Set(patches.map((p) => p.offset));
     const fd = fs.openSync(asarPath, 'r+');
     try {
       const writeAt = (offset, bytes) => fs.writeSync(fd, bytes, 0, bytes.length, offset);
@@ -206,10 +209,11 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
           if (at === -1) break;
           const prev = at > 0 ? buffer[at - 1] : 0;
           const next = buffer[at + ukBuf.length];
-          if (prev === 0x22 && next === 0x22) {
+          if (prev === 0x22 && next === 0x22 && !knownOffsets.has(at)) {
             writeAt(at, replacement);
             replacement.copy(buffer, at);
             patches.push({ offset: at, length: ukBuf.length, uk, ru });
+            knownOffsets.add(at);
           }
           from = at + ukBuf.length;
         }
