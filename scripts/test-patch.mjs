@@ -168,6 +168,7 @@ const sectionApply = await call('/status-section', 'POST', { id: 'apply' });
 assert(sectionApply.rows?.[0]?.value === 'Русский включён (слот English)', 'status-section action applies');
 
 const holderText = fs.readFileSync(path.join(assets, mainName), 'utf8');
+fs.copyFileSync(path.join(assets, mainName), path.join(work, 'patched-main.js'));
 assert(holderText.includes(pair('common.loading', ruDict['common.loading'])), 'ru value in place');
 assert(holderText.includes(mainRuPair), 'ru noMachines value in place');
 assert(!holderText.includes(mainProbe), 'en noMachines pair replaced');
@@ -209,6 +210,56 @@ for (let i = 0; i < 40; i += 1) {
   if (hash(path.join(assets, mainName)) === mainHash0) { restoredByWatchdog = true; break; }
 }
 assert(restoredByWatchdog, 'SIGTERM/watchdog restores original');
+
+// Guard: a poisoned backup (patched bytes recorded as the "original",
+// e.g. after state loss in the uk era) must not be restored blindly —
+// restore falls back to a pristine backup of the same file.
+const work2 = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-ru-test2-'));
+const assets2 = path.join(work2, 'web-dist', 'assets');
+fs.mkdirSync(assets2, { recursive: true });
+fs.writeFileSync(path.join(work2, 'web-dist', 'index.html'), '<html></html>');
+fs.copyFileSync(path.join(work, 'patched-main.js'), path.join(assets2, mainName));
+const data2 = path.join(work2, 'data');
+fs.mkdirSync(path.join(data2, 'backup'), { recursive: true });
+const patchedHashMain = hash(path.join(assets2, mainName));
+const poisonedName = `${mainName}.${patchedHashMain.slice(0, 16)}.orig`;
+fs.copyFileSync(path.join(work, 'patched-main.js'), path.join(data2, 'backup', poisonedName));
+fs.copyFileSync(path.join(assets, mainName), path.join(data2, 'backup', `${mainName}.${mainHash0.slice(0, 16)}.orig`));
+fs.writeFileSync(path.join(data2, 'state.json'), JSON.stringify({
+  main: { file: mainName, backupName: poisonedName, originalHash: patchedHashMain, patchedHash: patchedHashMain },
+}));
+const port2 = 45992;
+const child2 = spawn(process.execPath, [path.join(root, 'service', 'main.js')], {
+  env: {
+    ...process.env,
+    OPENCHAMBER_SERVICE_PORT: String(port2),
+    OPENCHAMBER_SERVICE_TOKEN: token,
+    OPENCHAMBER_SERVICE_DATA_DIR: data2,
+    OPENCHAMBER_RU_ASSETS: assets2,
+  },
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+child2.stdout.on('data', (d) => process.stdout.write(`[svc2] ${d}`));
+child2.stderr.on('data', (d) => process.stderr.write(`[svc2!] ${d}`));
+const call2 = async (pathname, method = 'GET') => {
+  const res = await fetch(`http://127.0.0.1:${port2}${pathname}`, {
+    method,
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return res.json();
+};
+let healthy2 = false;
+for (let i = 0; i < 80 && !healthy2; i += 1) {
+  try { healthy2 = (await call2('/health')).ok === true; } catch { await new Promise((r) => setTimeout(r, 200)); }
+}
+assert(healthy2, 'guard-test service healthy');
+await new Promise((r) => setTimeout(r, 800)); // auto-apply: already patched per state, no rewrite
+const guardRestored = await call2('/restore', 'POST');
+assert(guardRestored.ok === true, 'guard-test /restore ok');
+assert(hash(path.join(assets2, mainName)) === mainHash0, 'poisoned backup not restored; pristine backup used');
+child2.kill('SIGKILL');
+await new Promise((r) => setTimeout(r, 1800)); // let watchdog2 exit before removing its cwd
+fs.rmSync(work2, { recursive: true, force: true });
 
 console.log('ALL OK');
 cleanup(true);

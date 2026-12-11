@@ -211,6 +211,30 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
     return { backupName, originalHash: sha256(bytes) };
   }
 
+  // A backup can itself be patched content: if state was lost while a
+  // chunk was patched, a later apply backs up the patched bytes as the
+  // "original" (backupFile above), and a blind restore would reinstall
+  // the patch as if it were pristine (this poisoned legacy uk backups:
+  // the recorded original was already-Russian uk content). Detect by
+  // content — Russian canary pair in a holder chunk, Russian eggs word
+  // in an eggs chunk — same idea as the intl self-heal in applyPatch.
+  function looksPatchedContent(slot, bytes) {
+    const text = bytes.toString('utf8');
+    const canary = 'mobile.connect.account.noMachines';
+    if (ruDict[canary] && text.includes(`${JSON.stringify(canary)}:${JSON.stringify(ruDict[canary])}`)) return true;
+    if (slot === 'eggs' && eggsRu?.thinking?.[0] && text.includes(JSON.stringify(eggsRu.thinking[0]))) return true;
+    return false;
+  }
+
+  function pristineBackupFor(slot, file, excludeName) {
+    try {
+      return fs.readdirSync(backupDir)
+        .filter((n) => n.startsWith(`${file}.`) && n.endsWith('.orig') && n !== excludeName)
+        .sort()
+        .find((n) => !looksPatchedContent(slot, fs.readFileSync(path.join(backupDir, n)))) ?? null;
+    } catch { return null; }
+  }
+
   // The server sends hashed assets as `public, max-age=31536000, immutable`,
   // so Electron's HTTP cache happily serves the pre-patch chunk for a year.
   // After a successful patch we delete cache entries that name the chunk,
@@ -361,7 +385,8 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
         const existing = fs.readdirSync(backupDir)
           .filter((name) => name.startsWith(`${main}.`) && name.endsWith('.orig'))
           .map((name) => ({ name, hash: sha256(fs.readFileSync(path.join(backupDir, name))) }))
-          .find((entry) => entry.hash !== currentHash);
+          .find((entry) => entry.hash !== currentHash
+            && !looksPatchedContent('main', fs.readFileSync(path.join(backupDir, entry.name))));
         if (!existing) return { ok: false, error: 'no-changes', assetsDir, main };
         coverage = {
           distinctKeys: stats.distinctKeys,
@@ -530,13 +555,24 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
       const file = path.join(assetsDir, entry.file);
       if (!fs.existsSync(file)) { results.push({ slot, status: 'missing-file' }); continue; }
       const currentHash = sha256(fs.readFileSync(file));
-      if (currentHash === entry.originalHash) { results.push({ slot, status: 'already-original' }); continue; }
+      // Guard poisoned backups (see looksPatchedContent): if the recorded
+      // backup is itself patched content, fall back to another pristine
+      // backup of the same file; with none, keep file and state untouched.
+      let backupBytes = null;
+      try { backupBytes = fs.readFileSync(path.join(backupDir, entry.backupName)); } catch { /* no backup on disk */ }
+      if (backupBytes && looksPatchedContent(slot, backupBytes)) {
+        const pristine = pristineBackupFor(slot, entry.file, entry.backupName);
+        if (!pristine) { results.push({ slot, status: 'backup-looks-patched' }); continue; }
+        backupBytes = fs.readFileSync(path.join(backupDir, pristine));
+      }
+      const effectiveOriginalHash = backupBytes ? sha256(backupBytes) : entry.originalHash;
+      if (currentHash === effectiveOriginalHash) { results.push({ slot, status: 'already-original' }); continue; }
       if (currentHash !== entry.patchedHash) {
         results.push({ slot, status: 'upstream-changed-kept' });
         continue;
       }
-      const backup = fs.readFileSync(path.join(backupDir, entry.backupName));
-      atomicWrite(file, backup);
+      if (!backupBytes) { results.push({ slot, status: 'missing-backup' }); continue; }
+      atomicWrite(file, backupBytes);
       results.push({ slot, status: 'restored' });
       delete state[slot];
     }
