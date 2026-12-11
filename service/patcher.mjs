@@ -1,0 +1,203 @@
+// Core patch/restore logic, shared by the HTTP service (main.js) and the
+// detached watchdog (watchdog.mjs). See README for the model.
+
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { transformChunk } from './chunk.mjs';
+
+const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
+
+export function createPatcher({ pkgRoot, dataDir, execPath }) {
+  const backupDir = path.join(dataDir, 'backup');
+  fs.mkdirSync(backupDir, { recursive: true });
+
+  const loadJson = (name) => JSON.parse(fs.readFileSync(path.join(pkgRoot, 'dict', name), 'utf8'));
+  const ruDict = loadJson('ru.json');
+  const enDict = loadJson('en.json');
+  const eggsRu = loadJson('eggs-ru.json');
+
+  const statePath = () => path.join(dataDir, 'state.json');
+  const configPath = () => path.join(dataDir, 'config.json');
+  const readState = () => {
+    try { return JSON.parse(fs.readFileSync(statePath(), 'utf8')); } catch { return {}; }
+  };
+  const writeState = (state) => fs.writeFileSync(statePath(), `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+  const readConfig = () => {
+    try { return JSON.parse(fs.readFileSync(configPath(), 'utf8')); } catch { return {}; }
+  };
+
+  function candidateAssetDirs() {
+    const dirs = [];
+    const configured = readConfig().assetDir || process.env.OPENCHAMBER_RU_ASSETS;
+    if (configured) dirs.push(configured);
+    const execDir = path.dirname(execPath);
+    dirs.push(path.join(execDir, 'resources', 'web-dist', 'assets'));
+    dirs.push(path.join(execDir, '..', 'Resources', 'web-dist', 'assets'));
+    const localAppData = process.env.LOCALAPPDATA;
+    if (localAppData) {
+      dirs.push(path.join(localAppData, 'Programs', '@openchamberelectron', 'resources', 'web-dist', 'assets'));
+      dirs.push(path.join(localAppData, 'Programs', 'OpenChamber', 'resources', 'web-dist', 'assets'));
+    }
+    dirs.push(path.join(os.homedir(), '.local', 'share', 'openchamber', 'resources', 'web-dist', 'assets'));
+    dirs.push('/Applications/OpenChamber.app/Contents/Resources/web-dist/assets');
+    dirs.push('/opt/OpenChamber/resources/web-dist/assets');
+    dirs.push('/usr/lib/openchamber/resources/web-dist/assets');
+    return dirs;
+  }
+
+  function locateAssetsDir() {
+    for (const dir of candidateAssetDirs()) {
+      try {
+        if (fs.existsSync(path.join(path.dirname(dir), 'index.html')) && fs.existsSync(dir)) return dir;
+      } catch { /* keep looking */ }
+    }
+    return null;
+  }
+
+  function locateChunks(assetsDir) {
+    const names = fs.readdirSync(assetsDir).filter((name) => /^uk-[\w-]+\.js$/.test(name));
+    let main = null;
+    let eggs = null;
+    for (const name of names) {
+      const full = path.join(assetsDir, name);
+      const stat = fs.statSync(full);
+      if (stat.size > 200_000) {
+        const head = fs.readFileSync(full, 'utf8').slice(0, 200_000);
+        if (head.includes('"mobile.connect.account.noMachines"')) main = name;
+      } else if (stat.size < 50_000) {
+        const head = fs.readFileSync(full, 'utf8').slice(0, 20_000);
+        if (head.includes('draftTitle')) eggs = name;
+      }
+    }
+    return { main, eggs };
+  }
+
+  const pick = (key) => {
+    if (Object.hasOwn(ruDict, key)) return { kind: 'ru', text: ruDict[key] };
+    if (Object.hasOwn(enDict, key)) return { kind: 'en', text: enDict[key] };
+    return null;
+  };
+
+  function atomicWrite(file, content) {
+    const tmp = `${file}.ru-tmp-${process.pid}`;
+    fs.writeFileSync(tmp, content);
+    fs.renameSync(tmp, file);
+  }
+
+  function backupFile(name, bytes) {
+    const hash = sha256(bytes).slice(0, 16);
+    const backupName = `${name}.${hash}.orig`;
+    const backupPath = path.join(backupDir, backupName);
+    if (!fs.existsSync(backupPath)) fs.writeFileSync(backupPath, bytes);
+    return { backupName, originalHash: sha256(bytes) };
+  }
+
+  function applyPatch() {
+    const assetsDir = locateAssetsDir();
+    if (!assetsDir) return { ok: false, error: 'assets-dir-not-found', hint: 'Установите путь к web-dist/assets в панели расширения.' };
+    const { main, eggs } = locateChunks(assetsDir);
+    if (!main) return { ok: false, error: 'uk-main-chunk-not-found', assetsDir };
+
+    const state = readState();
+    const mainPath = path.join(assetsDir, main);
+    const current = fs.readFileSync(mainPath);
+    const currentHash = sha256(current);
+
+    if (state.main?.file === main && state.main?.patchedHash === currentHash) {
+      return { ok: true, already: true, assetsDir, main, patched: true, coverage: state.main.coverage };
+    }
+
+    const { backupName, originalHash } = backupFile(main, current);
+    const source = current.toString('utf8');
+    const { source: patchedSource, stats } = transformChunk(source, pick);
+    if (patchedSource === source) return { ok: false, error: 'no-changes', assetsDir, main };
+    atomicWrite(mainPath, patchedSource);
+    const coverage = {
+      distinctKeys: stats.distinctKeys,
+      ruKeys: stats.ruKeys.size,
+      enKeys: stats.enKeys.size,
+      ukLeft: stats.distinctKeys - stats.ruKeys.size - stats.enKeys.size,
+    };
+    state.main = {
+      file: main,
+      backupName,
+      originalHash,
+      patchedHash: sha256(Buffer.from(patchedSource, 'utf8')),
+      coverage,
+      patchedAt: new Date().toISOString(),
+    };
+
+    if (eggs) {
+      const eggsPath = path.join(assetsDir, eggs);
+      const eggsCurrent = fs.readFileSync(eggsPath);
+      const eggsHash = sha256(eggsCurrent);
+      const eggsModule = `const e=${JSON.stringify(eggsRu)};export{e as copy};\n`;
+      if (!(state.eggs?.file === eggs && state.eggs?.patchedHash === eggsHash)) {
+        const eggsBackup = backupFile(eggs, eggsCurrent);
+        atomicWrite(eggsPath, eggsModule);
+        state.eggs = { file: eggs, ...eggsBackup, patchedHash: sha256(Buffer.from(eggsModule, 'utf8')) };
+      }
+    }
+
+    writeState(state);
+    return { ok: true, already: false, assetsDir, main, eggs, patched: true, coverage };
+  }
+
+  function restorePatch() {
+    const assetsDir = locateAssetsDir();
+    if (!assetsDir) return { ok: false, error: 'assets-dir-not-found' };
+    const state = readState();
+    const results = [];
+    for (const slot of ['main', 'eggs']) {
+      const entry = state[slot];
+      if (!entry?.file) continue;
+      const file = path.join(assetsDir, entry.file);
+      if (!fs.existsSync(file)) { results.push({ slot, status: 'missing-file' }); continue; }
+      const currentHash = sha256(fs.readFileSync(file));
+      if (currentHash === entry.originalHash) { results.push({ slot, status: 'already-original' }); continue; }
+      if (currentHash !== entry.patchedHash) {
+        results.push({ slot, status: 'upstream-changed-kept' });
+        continue;
+      }
+      const backup = fs.readFileSync(path.join(backupDir, entry.backupName));
+      atomicWrite(file, backup);
+      results.push({ slot, status: 'restored' });
+      delete state[slot];
+    }
+    writeState(state);
+    return { ok: true, results };
+  }
+
+  function status() {
+    const assetsDir = locateAssetsDir();
+    const state = readState();
+    if (!assetsDir) return { ok: false, error: 'assets-dir-not-found', execPath, dataDir };
+    const { main, eggs } = locateChunks(assetsDir);
+    let patched = false;
+    if (main) {
+      const currentHash = sha256(fs.readFileSync(path.join(assetsDir, main)));
+      patched = state.main?.file === main && state.main?.patchedHash === currentHash;
+    }
+    return {
+      ok: true,
+      patched,
+      assetsDir,
+      main,
+      eggs,
+      coverage: state.main?.coverage ?? null,
+      dict: { ru: Object.keys(ruDict).length, en: Object.keys(enDict).length },
+      dataDir,
+    };
+  }
+
+  function setAssetDir(assetDir) {
+    const config = readConfig();
+    if (assetDir) config.assetDir = assetDir; else delete config.assetDir;
+    fs.writeFileSync(configPath(), `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+    return { ok: true, assetDir: config.assetDir ?? null };
+  }
+
+  return { applyPatch, restorePatch, status, setAssetDir, readState };
+}

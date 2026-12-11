@@ -1,0 +1,113 @@
+// OpenChamber RU — companion service (host contract: bearer token,
+// GET /health readiness, loopback only).
+//
+// keepRunning means the host starts this process with OpenChamber and
+// brings it back when it stops. On start we auto-apply the patch; on
+// SIGTERM (POSIX) we restore inline, and on Windows — where the host's
+// kill never delivers SIGTERM to us — a detached watchdog restores
+// instead. See patcher.mjs / watchdog.mjs / README.
+
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createPatcher } from './patcher.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const pkgRoot = path.join(here, '..');
+const dataDir = process.env.OPENCHAMBER_SERVICE_DATA_DIR
+  || path.join(os.tmpdir(), 'openchamber-ru');
+fs.mkdirSync(path.join(dataDir, 'backup'), { recursive: true });
+
+const patcher = createPatcher({ pkgRoot, dataDir, execPath: process.execPath });
+
+function spawnWatchdog() {
+  try {
+    const env = {
+      ...process.env,
+      OC_RU_WATCH_PID: String(process.pid),
+      OC_RU_PKGROOT: pkgRoot,
+      OPENCHAMBER_SERVICE_DATA_DIR: dataDir,
+    };
+    // Electron-as-node needs the flag to behave as node; a real node/bun
+    // binary must NOT receive it.
+    if (!/^(node|bun)(\.exe)?$/i.test(path.basename(process.execPath))) {
+      env.ELECTRON_RUN_AS_NODE = '1';
+    }
+    const child = spawn(process.execPath, [path.join(here, 'watchdog.mjs')], {
+      detached: true,
+      windowsHide: true,
+      stdio: 'ignore',
+      env,
+    });
+    child.unref();
+  } catch (error) {
+    console.error('[oc-ru] watchdog spawn failed', error);
+  }
+}
+
+const port = Number(process.env.OPENCHAMBER_SERVICE_PORT);
+const token = process.env.OPENCHAMBER_SERVICE_TOKEN ?? '';
+if (!port) {
+  console.error('OPENCHAMBER_SERVICE_PORT is required');
+  process.exit(1);
+}
+
+const json = (res, code, body) => {
+  res.writeHead(code, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(body));
+};
+
+const server = http.createServer((req, res) => {
+  if (token && req.headers.authorization !== `Bearer ${token}`) {
+    json(res, 401, { error: 'unauthorized' });
+    return;
+  }
+  const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+  let body = '';
+  req.on('data', (chunk) => { body += chunk; });
+  req.on('end', () => {
+    try {
+      if (url.pathname === '/health') return json(res, 200, { ok: true });
+      if (url.pathname === '/status') return json(res, 200, patcher.status());
+      if (url.pathname === '/apply' && req.method === 'POST') return json(res, 200, patcher.applyPatch());
+      if (url.pathname === '/restore' && req.method === 'POST') return json(res, 200, patcher.restorePatch());
+      if (url.pathname === '/set-path' && req.method === 'POST') {
+        const parsed = JSON.parse(body || '{}');
+        return json(res, 200, patcher.setAssetDir(String(parsed.assetDir ?? '').trim()));
+      }
+      return json(res, 404, { error: 'not-found' });
+    } catch (error) {
+      return json(res, 500, { error: String(error?.message ?? error) });
+    }
+  });
+});
+
+let shuttingDown = false;
+const shutdown = () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  try {
+    const state = patcher.readState();
+    if (state.main || state.eggs) patcher.restorePatch();
+  } catch (error) {
+    console.error('[oc-ru] restore on shutdown failed', error);
+  }
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 1500).unref();
+};
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+
+server.listen(port, '127.0.0.1', () => {
+  console.log(`[oc-ru] listening on 127.0.0.1:${port}, data=${dataDir}`);
+  spawnWatchdog();
+  try {
+    const result = patcher.applyPatch();
+    console.log('[oc-ru] auto-apply:', JSON.stringify(result));
+  } catch (error) {
+    console.error('[oc-ru] auto-apply failed', error);
+  }
+});

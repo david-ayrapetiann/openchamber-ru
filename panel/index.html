@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <title>Русский интерфейс</title>
+    <style>
+      html, body { margin: 0; height: 100%; }
+      #root { height: 100%; overflow: auto; padding: 16px; box-sizing: border-box; font-family: inherit; }
+      .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0; }
+      button { padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border, #8884); background: var(--primary, #2563eb); color: var(--primary-foreground, #fff); cursor: pointer; font: inherit; }
+      button.secondary { background: transparent; color: inherit; }
+      button:disabled { opacity: .5; cursor: default; }
+      input[type="text"] { flex: 1; min-width: 220px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border, #8884); background: transparent; color: inherit; font: inherit; font-size: 12px; }
+      pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; background: var(--code-background, #8882); padding: 10px; border-radius: 8px; }
+      .muted { opacity: .7; font-size: 12px; }
+      .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--border, #8884); }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script src="main.js"></script>
+  </body>
+</html>

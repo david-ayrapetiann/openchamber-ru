@@ -1,0 +1,34 @@
+{
+  "name": "openchamber-ru",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Русский интерфейс OpenChamber: расширение подменяет украинскую локаль русской, пока включено, и возвращает всё обратно при отключении.",
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": {
+      "openchamber": ">=2.0.0"
+    },
+    "contributes": {
+      "panel": {
+        "id": "openchamber-ru",
+        "name": "Русский интерфейс",
+        "icon": "global-line",
+        "entry": "panel/index.html"
+      },
+      "service": {
+        "entry": "service/main.js",
+        "runtime": "host",
+        "keepRunning": true
+      }
+    }
+  },
+  "scripts": {
+    "test": "node scripts/test-patch.mjs",
+    "extract-en": "bun scripts/extract-en.mjs",
+    "merge-ru": "node scripts/merge-ru.mjs"
+  },
+  "devDependencies": {
+    "@openchamber/sdk": "2.9.1"
+  }
+}
