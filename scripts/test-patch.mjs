@@ -32,16 +32,21 @@ const mainRuPair = pair('mobile.connect.account.noMachines', ruDict['mobile.conn
 const findFile = (probe) => jsFiles().find((n) => {
   try { return fs.readFileSync(path.join(sourceAssets, n), 'utf8').includes(probe); } catch { return false; }
 });
-const mainName = findFile(mainProbe);
+// Probes in both languages: on an already-patched install the holder
+// and entry chunks no longer contain the English strings (the patcher
+// locates them the same way). Originals come from service backups below.
+const mainName = findFile(mainProbe) ?? findFile(mainRuPair);
 // English eggs live in the large entry chunk; small per-locale eggs
-// chunks share the shape but hold other languages — require the
-// English opener string and a large file.
+// chunks share the shape but hold other languages — require a large
+// file with the English or already-patched Russian eggs object.
 const eggsName = jsFiles().find((n) => {
   try {
     const p = path.join(sourceAssets, n);
-    return fs.statSync(p).size > 1_000_000
-      && fs.readFileSync(p, 'utf8').includes('draftTitle:{everyday:[')
-      && fs.readFileSync(p, 'utf8').includes('What are we working on in {project}?');
+    if (fs.statSync(p).size <= 1_000_000) return false;
+    const content = fs.readFileSync(p, 'utf8');
+    return (content.includes('draftTitle:{everyday:[')
+      && content.includes('What are we working on in {project}?'))
+      || content.includes('"draftTitle":{"everyday":[');
   } catch { return false; }
 });
 const intlName = jsFiles().find((n) => {
@@ -74,7 +79,22 @@ function copyOriginal(name) {
 }
 copyOriginal(mainName);
 copyOriginal(eggsName);
-if (intlName) copyOriginal(intlName);
+if (intlName) {
+ copyOriginal(intlName);
+  // Prefer a truly pristine intl backup (en-US + uk-UA): a legacy
+  // uk-era backup may be newer by mtime but holds patched content.
+  const intlBackups = fs.existsSync(backupDirForTest)
+    ? fs.readdirSync(backupDirForTest).filter((n) => n.startsWith(`${intlName}.`) && n.endsWith('.orig'))
+    : [];
+  const pristine = intlBackups.find((n) => {
+    const c = fs.readFileSync(path.join(backupDirForTest, n), 'utf8');
+    return /en\s*:\s*["']en-US["']/.test(c) && /uk\s*:\s*["']uk-UA["']/.test(c);
+  });
+  if (pristine) {
+    fs.copyFileSync(path.join(backupDirForTest, pristine), path.join(assets, intlName));
+    console.log('using pristine intl backup:', pristine);
+  }
+}
 
 // A uk chunk copy proves the Ukrainian slot is never touched.
 const ukName = jsFiles().find((n) => /^uk-[\w-]+\.js$/.test(n)

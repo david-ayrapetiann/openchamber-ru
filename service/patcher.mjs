@@ -480,21 +480,35 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
       const desiredOf = (src) => src
         .replace(/(en\s*:\s*["'])en-US(["'])/g, '$1ru-RU$2')
         .replace(/(uk\s*:\s*["'])ru-RU(["'])/g, '$1uk-UA$2');
+      const originalOf = (src) => src
+        .replace(/(en\s*:\s*["'])ru-RU(["'])/g, '$1en-US$2')
+        .replace(/(uk\s*:\s*["'])ru-RU(["'])/g, '$1uk-UA$2');
       let desired = null;
       let backupInfo = null;
       if (state.intl?.file === intlName && state.intl?.backupName) {
         try {
           const backupBytes = fs.readFileSync(path.join(backupDir, state.intl.backupName));
-          desired = desiredOf(backupBytes.toString('utf8'));
-          backupInfo = { backupName: state.intl.backupName, originalHash: state.intl.originalHash };
+          const backupText = backupBytes.toString('utf8');
+          const corrected = originalOf(backupText);
+          // Legacy state may point at a uk-era patched file as its
+          // "original"; repoint the backup at the true original so a
+          // later restore also brings uk dates back to uk-UA.
+          backupInfo = corrected !== backupText
+            ? backupFile(intlName, Buffer.from(corrected, 'utf8'))
+            : { backupName: state.intl.backupName, originalHash: state.intl.originalHash };
+          desired = desiredOf(corrected);
         } catch { /* fall through to in-place transform */ }
       }
       if (!desired) desired = desiredOf(currentSource);
       if (desired !== currentSource) {
-        if (!backupInfo) backupInfo = backupFile(intlName, intlCurrent);
+        if (!backupInfo) backupInfo = backupFile(intlName, Buffer.from(originalOf(currentSource), 'utf8'));
         atomicWrite(intlPath, desired);
         state.intl = { file: intlName, ...backupInfo, patchedHash: sha256(Buffer.from(desired, 'utf8')) };
         intlPatched = true;
+      } else if (backupInfo && state.intl?.backupName !== backupInfo.backupName) {
+        // File already in desired state, but the recorded backup was a
+        // legacy patched copy: persist the corrected backup pointer.
+        state.intl = { file: intlName, ...backupInfo, patchedHash: sha256(intlCurrent) };
       }
     }
 
