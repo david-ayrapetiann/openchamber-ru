@@ -94,6 +94,42 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
     return { backupName, originalHash: sha256(bytes) };
   }
 
+  // The server sends hashed assets as `public, max-age=31536000, immutable`,
+  // so Electron's HTTP cache happily serves the pre-patch chunk for a year.
+  // After a successful patch we delete cache entries that name the chunk,
+  // forcing a refetch on the next window reload. Best effort: locked or
+  // missing files are skipped. Manual runs pinned via OPENCHAMBER_RU_ASSETS
+  // (tests) never touch the real profile cache.
+  function bustHttpCache(chunkNames) {
+    if (process.env.OPENCHAMBER_RU_ASSETS) return 0;
+    const roots = [];
+    if (process.platform === 'win32' && process.env.APPDATA) {
+      roots.push(path.join(process.env.APPDATA, 'OpenChamber', 'Cache', 'Cache_Data'));
+    } else if (process.platform === 'darwin') {
+      roots.push(path.join(os.homedir(), 'Library', 'Application Support', 'OpenChamber', 'Cache', 'Cache_Data'));
+    } else {
+      roots.push(path.join(os.homedir(), '.config', 'OpenChamber', 'Cache', 'Cache_Data'));
+    }
+    let deleted = 0;
+    for (const dir of roots) {
+      let names = [];
+      try { names = fs.readdirSync(dir); } catch { continue; }
+      for (const name of names) {
+        const file = path.join(dir, name);
+        try {
+          const stat = fs.statSync(file);
+          if (!stat.isFile() || stat.size > 8 * 1024 * 1024) continue;
+          const content = fs.readFileSync(file, 'utf8');
+          if (chunkNames.some((chunk) => content.includes(chunk))) {
+            fs.unlinkSync(file);
+            deleted += 1;
+          }
+        } catch { /* locked or vanished: skip */ }
+      }
+    }
+    return deleted;
+  }
+
   function applyPatch() {
     const assetsDir = locateAssetsDir();
     if (!assetsDir) return { ok: false, error: 'assets-dir-not-found', hint: 'Установите путь к web-dist/assets в панели расширения.' };
@@ -112,8 +148,34 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
     const { backupName, originalHash } = backupFile(main, current);
     const source = current.toString('utf8');
     const { source: patchedSource, stats } = transformChunk(source, pick);
-    if (patchedSource === source) return { ok: false, error: 'no-changes', assetsDir, main };
+    if (patchedSource === source) {
+      // Already patched but state was lost (crash between write and state
+      // save): adopt an earlier backup of this chunk as the original.
+      const existing = fs.readdirSync(backupDir)
+        .filter((name) => name.startsWith(`${main}.`) && name.endsWith('.orig'))
+        .map((name) => ({ name, hash: sha256(fs.readFileSync(path.join(backupDir, name))) }))
+        .find((entry) => entry.hash !== currentHash);
+      if (!existing) return { ok: false, error: 'no-changes', assetsDir, main };
+      const coverage = {
+        distinctKeys: stats.distinctKeys,
+        ruKeys: stats.ruKeys.size,
+        enKeys: stats.enKeys.size,
+        ukLeft: 0,
+      };
+      state.main = {
+        file: main,
+        backupName: existing.name,
+        originalHash: existing.hash,
+        patchedHash: currentHash,
+        coverage,
+        patchedAt: new Date().toISOString(),
+        adopted: true,
+      };
+      writeState(state);
+      return { ok: true, already: true, adoptedBackup: true, assetsDir, main, patched: true, coverage };
+    }
     atomicWrite(mainPath, patchedSource);
+    const cacheBusted = bustHttpCache([main, eggs].filter(Boolean));
     const coverage = {
       distinctKeys: stats.distinctKeys,
       ruKeys: stats.ruKeys.size,
@@ -142,7 +204,7 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
     }
 
     writeState(state);
-    return { ok: true, already: false, assetsDir, main, eggs, patched: true, coverage };
+    return { ok: true, already: false, assetsDir, main, eggs, patched: true, coverage, cacheBusted };
   }
 
   function restorePatch() {

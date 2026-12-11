@@ -29,8 +29,28 @@ const work = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-ru-test-'));
 const assets = path.join(work, 'web-dist', 'assets');
 fs.mkdirSync(assets, { recursive: true });
 fs.writeFileSync(path.join(work, 'web-dist', 'index.html'), '<html></html>');
-fs.copyFileSync(path.join(sourceAssets, mainName), path.join(assets, mainName));
-if (eggsName) fs.copyFileSync(path.join(sourceAssets, eggsName), path.join(assets, eggsName));
+// On a machine where RU is already applied the installed chunk is the
+// patched output; prefer the service backup (true Ukrainian original) so
+// the test exercises apply on a genuine original either way.
+const backupDirForTest = path.join(
+  process.env.USERPROFILE ?? '', '.config', 'openchamber', 'guest-data', 'openchamber-ru', 'backup',
+);
+const origBackup = fs.existsSync(backupDirForTest)
+  ? fs.readdirSync(backupDirForTest).find((n) => n.startsWith(`${mainName}.`) && n.endsWith('.orig'))
+  : null;
+if (origBackup) {
+  fs.copyFileSync(path.join(backupDirForTest, origBackup), path.join(assets, mainName));
+  console.log('using original from service backup:', origBackup);
+} else {
+  fs.copyFileSync(path.join(sourceAssets, mainName), path.join(assets, mainName));
+}
+if (eggsName) {
+  const eggsBackup = fs.existsSync(backupDirForTest)
+    ? fs.readdirSync(backupDirForTest).find((n) => n.startsWith(`${eggsName}.`) && n.endsWith('.orig'))
+    : null;
+  if (eggsBackup) fs.copyFileSync(path.join(backupDirForTest, eggsBackup), path.join(assets, eggsName));
+  else fs.copyFileSync(path.join(sourceAssets, eggsName), path.join(assets, eggsName));
+}
 const hash = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const mainHash0 = hash(path.join(assets, mainName));
 const eggsHash0 = eggsName ? hash(path.join(assets, eggsName)) : null;
