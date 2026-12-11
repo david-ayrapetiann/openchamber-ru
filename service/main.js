@@ -131,7 +131,7 @@ const shutdown = () => {
   shuttingDown = true;
   try {
     const state = patcher.readState();
-    if (state.main || state.eggs) patcher.restorePatch();
+    if (state.main || state.eggs || state.intl || state.asar) patcher.restorePatch();
   } catch (error) {
     console.error('[oc-ru] restore on shutdown failed', error);
   }

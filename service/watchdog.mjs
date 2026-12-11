@@ -23,7 +23,8 @@ const tick = () => {
   if (alive(watchPid)) return false;
   try {
     const patcher = createPatcher({ pkgRoot, dataDir, execPath: process.execPath });
-    if (patcher.readState().main || patcher.readState().eggs) {
+    const state = patcher.readState();
+    if (state.main || state.eggs || state.intl || state.asar) {
       patcher.restorePatch();
     }
   } catch { /* best effort */ }

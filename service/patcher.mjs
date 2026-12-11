@@ -17,6 +17,7 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
   const ruDict = loadJson('ru.json');
   const enDict = loadJson('en.json');
   const eggsRu = loadJson('eggs-ru.json');
+  const menuPairs = loadJson('menu.json');
 
   const statePath = () => path.join(dataDir, 'state.json');
   const configPath = () => path.join(dataDir, 'config.json');
@@ -146,6 +147,105 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
     return null;
   }
 
+  // Native menus (Electron menu/tray/context labels) live in app.asar.
+  // The asar header carries an integrity hash, so the archive must keep
+  // its exact size and layout: we overwrite each Ukrainian label in place
+  // with the Russian text padded with trailing spaces to the same byte
+  // length. The header (and therefore the integrity hash) is untouched.
+  // Labels whose Russian form is longer than the Ukrainian original are
+  // skipped and stay Ukrainian. Main-process menus rebuild at app start,
+  // so the change shows after the next launch.
+  function locateAsar(assetsDir) {
+    const candidates = [
+      path.join(path.dirname(path.dirname(assetsDir)), 'app.asar'),
+      path.join(path.dirname(execPath), 'resources', 'app.asar'),
+    ];
+    for (const candidate of candidates) {
+      try { if (fs.existsSync(candidate)) return candidate; } catch { /* keep looking */ }
+    }
+    return null;
+  }
+
+  // The Electron main bundle stores non-ASCII string literals as
+  // \uXXXX escapes, so lengths and searches happen in that encoding:
+  // every Cyrillic character costs 6 bytes on both sides.
+  const escapeBytes = (str) => {
+    let out = '';
+    for (const ch of str) {
+      const cp = ch.codePointAt(0);
+      if (cp >= 128) out += `\\u${cp.toString(16).padStart(4, '0')}`;
+      else if (ch === '"') out += '\\"';
+      else if (ch === '\\') out += '\\\\';
+      else out += ch;
+    }
+    return Buffer.from(out, 'ascii');
+  };
+
+  const padded = (uk, ru) => {
+    const ukBuf = escapeBytes(uk);
+    const ruBuf = escapeBytes(ru);
+    if (ruBuf.length > ukBuf.length) return null;
+    return Buffer.concat([ruBuf, Buffer.alloc(ukBuf.length - ruBuf.length, 0x20)]);
+  };
+
+  function applyAsarPatch(assetsDir, state) {
+    const asarPath = locateAsar(assetsDir);
+    if (!asarPath) return { patched: false, count: 0 };
+    const buffer = fs.readFileSync(asarPath);
+    const patches = [];
+    const fd = fs.openSync(asarPath, 'r+');
+    try {
+      const writeAt = (offset, bytes) => fs.writeSync(fd, bytes, 0, bytes.length, offset);
+      for (const [uk, ru] of Object.entries(menuPairs)) {
+        const replacement = padded(uk, ru);
+        if (!replacement) continue;
+        const ukBuf = escapeBytes(uk);
+        let from = 0;
+        for (;;) {
+          const at = buffer.indexOf(ukBuf, from);
+          if (at === -1) break;
+          const prev = at > 0 ? buffer[at - 1] : 0;
+          const next = buffer[at + ukBuf.length];
+          if (prev === 0x22 && next === 0x22) {
+            writeAt(at, replacement);
+            replacement.copy(buffer, at);
+            patches.push({ offset: at, length: ukBuf.length, uk, ru });
+          }
+          from = at + ukBuf.length;
+        }
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (patches.length === 0) return { patched: false, count: 0 };
+    state.asar = { file: path.basename(asarPath), patches, patchedAt: new Date().toISOString() };
+    return { patched: true, count: patches.length };
+  }
+
+  function restoreAsarPatch(assetsDir, state) {
+    const entry = state.asar;
+    if (!entry?.patches?.length) return null;
+    const asarPath = locateAsar(assetsDir);
+    if (!asarPath) return { slot: 'asar', status: 'missing-file' };
+    const buffer = fs.readFileSync(asarPath);
+    const fd = fs.openSync(asarPath, 'r+');
+    let restored = 0;
+    try {
+      for (const patch of entry.patches) {
+        const expected = padded(patch.uk, patch.ru);
+        const current = buffer.subarray(patch.offset, patch.offset + patch.length);
+        if (expected && current.equals(expected)) {
+          fs.writeSync(fd, escapeBytes(patch.uk), 0, patch.length, patch.offset);
+          restored += 1;
+        }
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    delete state.asar;
+    return { slot: 'asar', status: restored > 0 ? 'restored' : 'already-original' };
+  }
+
   function applyPatch() {
     const assetsDir = locateAssetsDir();
     if (!assetsDir) return { ok: false, error: 'assets-dir-not-found', hint: 'Установите путь к web-dist/assets в панели расширения.' };
@@ -258,9 +358,10 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
       }
     }
 
+    const asarResult = applyAsarPatch(assetsDir, state);
     const cacheBusted = bustHttpCache([main, eggs, intlName].filter(Boolean));
     writeState(state);
-    return { ok: true, already: mainAlready && !intlPatched, assetsDir, main, eggs, intl: intlName, intlPatched, patched: true, coverage, cacheBusted };
+    return { ok: true, already: mainAlready && !intlPatched && !asarResult.patched, assetsDir, main, eggs, intl: intlName, intlPatched, asar: asarResult, patched: true, coverage, cacheBusted };
   }
 
   function restorePatch() {
@@ -268,6 +369,8 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
     if (!assetsDir) return { ok: false, error: 'assets-dir-not-found' };
     const state = readState();
     const results = [];
+    const asarResult = restoreAsarPatch(assetsDir, state);
+    if (asarResult) results.push(asarResult);
     for (const slot of ['main', 'eggs', 'intl']) {
       const entry = state[slot];
       if (!entry?.file) continue;

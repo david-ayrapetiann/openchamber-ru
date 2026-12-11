@@ -63,6 +63,11 @@ if (intlName) {
   else fs.copyFileSync(path.join(sourceAssets, intlName), path.join(assets, intlName));
 }
 const intlHash0 = intlName ? hash(path.join(assets, intlName)) : null;
+const asarSource = path.join(sourceAssets, '..', '..', 'app.asar');
+const asarCopy = path.join(work, 'app.asar');
+const hasAsar = fs.existsSync(asarSource);
+if (hasAsar) fs.copyFileSync(asarSource, asarCopy);
+const asarHash0 = hasAsar ? hash(asarCopy) : null;
 const mainHash0 = hash(path.join(assets, mainName));
 const eggsHash0 = eggsName ? hash(path.join(assets, eggsName)) : null;
 console.log('work', work, 'main', mainName, 'eggs', eggsName);
@@ -136,11 +141,23 @@ if (intlName) {
   assert(!/uk\s*:\s*["']uk-UA["']/.test(intlContent) && /uk\s*:\s*["']ru-RU["']/.test(intlContent), 'intl map uk-UA -> ru-RU');
 }
 
+if (hasAsar) {
+  const asarBuf = fs.readFileSync(asarCopy);
+  assert(asarBuf.length === fs.statSync(asarSource).size, 'asar size unchanged (same-length patch)');
+  const esc = (s) => Buffer.from([...s].map((ch) => {
+    const cp = ch.codePointAt(0);
+    return cp >= 128 ? `\\u${cp.toString(16).padStart(4, '0')}` : ch;
+  }).join(''), 'ascii');
+  assert(asarBuf.includes(esc('Копировать ссылку')), 'asar menu label replaced with Russian (escaped form)');
+  assert(!asarBuf.includes(esc('Копіювати посилання')), 'asar Ukrainian label gone');
+}
+
 const restored = await call('/restore', 'POST', {});
 assert(restored.ok === true, '/restore ok');
 assert(hash(path.join(assets, mainName)) === mainHash0, 'main chunk byte-identical after restore');
 if (eggsName) assert(hash(path.join(assets, eggsName)) === eggsHash0, 'eggs chunk byte-identical after restore');
 if (intlName) assert(hash(path.join(assets, intlName)) === intlHash0, 'intl chunk byte-identical after restore');
+if (hasAsar) assert(hash(asarCopy) === asarHash0, 'asar byte-identical after restore');
 
 await call('/apply', 'POST', {});
 assert(hash(path.join(assets, mainName)) !== mainHash0, '/apply re-patches');
