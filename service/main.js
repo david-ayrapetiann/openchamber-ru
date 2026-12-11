@@ -37,6 +37,12 @@ function spawnWatchdog() {
       env.ELECTRON_RUN_AS_NODE = '1';
     }
     const child = spawn(process.execPath, [path.join(here, 'watchdog.mjs')], {
+      // cwd must NOT be the package root: the host starts this service
+      // with cwd=packageRoot, and a child inheriting it keeps the root
+      // directory busy on Windows — the host's update swap (rename the
+      // whole checkout aside) then fails with EPERM ("swap-failed")
+      // because this detached watchdog outlives the killed service.
+      cwd: dataDir,
       detached: true,
       windowsHide: true,
       stdio: 'ignore',
