@@ -97,5 +97,7 @@
   "Сесія": "Session",
   "{count} сесія": "{count} Session",
   "{count} сесії": "{count} Sessions",
-  "{count} сесій": "{count} Sessions"
+  "{count} сесій": "{count} Sessions",
+  "Вийти й зупинити сервер": "Quit & Stop Server",
+  "Встановити оновлення": "Install update"
 }

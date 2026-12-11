@@ -135,7 +135,11 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
   // Repointing it to ru-RU makes every date/month/number format Russian
   // while the UI locale stays "uk".
   function locateIntlChunk(assetsDir) {
-    for (const name of fs.readdirSync(assetsDir).filter((n) => n.endsWith('.js'))) {
+    // The Intl map lives in the entry chunk; checking index-*.js first
+    // avoids a synchronous scan of every asset on each apply (panel lag).
+    const names = fs.readdirSync(assetsDir).filter((n) => n.endsWith('.js'));
+    names.sort((a, b) => Number(b.startsWith('index-')) - Number(a.startsWith('index-')));
+    for (const name of names) {
       const full = path.join(assetsDir, name);
       try {
         const stat = fs.statSync(full);
