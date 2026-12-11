@@ -65,7 +65,7 @@ function statusSectionRows() {
   if (!s.ok) {
     return { rows: [{ kind: 'note', id: 'error', text: 'Не найдены файлы приложения. Укажите путь к assets в панели расширения.', tone: 'warning' }] };
   }
-  const coverage = s.coverage ?? { ruKeys: 0, enKeys: 0, ukLeft: 0, distinctKeys: 0 };
+  const coverage = s.coverage ?? { ruKeys: 0, enKeys: 0, left: 0, distinctKeys: 0 };
   const pct = coverage.distinctKeys > 0
     ? Math.round(((coverage.ruKeys + coverage.enKeys) / coverage.distinctKeys) * 100)
     : 0;
@@ -76,9 +76,9 @@ function statusSectionRows() {
         id: 'state',
         label: 'Интерфейс',
         dot: s.patched ? 'success' : 'warning',
-        value: s.patched ? 'Русский включён' : 'Украинский (оригинал)',
+        value: s.patched ? 'Русский включён (слот English)' : 'Английский (оригинал)',
         actions: [s.patched
-          ? { kind: 'button', id: 'restore', label: 'Вернуть украинский', variant: 'outline' }
+          ? { kind: 'button', id: 'restore', label: 'Вернуть английский', variant: 'outline' }
           : { kind: 'button', id: 'apply', label: 'Применить русский', variant: 'outline' }],
       },
       {
@@ -86,7 +86,7 @@ function statusSectionRows() {
         id: 'coverage',
         label: 'Перевод',
         content: { kind: 'bar', value: pct },
-        value: `${coverage.ruKeys} рус. · ${coverage.enKeys} англ. · ${coverage.ukLeft} укр.`,
+        value: `${coverage.ruKeys} рус. · ${coverage.enKeys} англ. · ${coverage.left ?? 0} не в словаре`,
       },
     ],
   };

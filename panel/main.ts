@@ -35,7 +35,7 @@ host.onReady((context) => {
   mounted = true;
 
   mountText(root, {
-    text: '## Русский интерфейс OpenChamber\n\nРасширение подменяет локаль «Українська» русской, пока включено. В настройках OpenChamber выберите язык **Українська** — интерфейс будет русским. После применения перезагрузите окно приложения полностью (Quit в трее → запуск).',
+    text: '## Русский интерфейс OpenChamber\n\nРасширение подменяет локаль **English** русской, пока включено; украинский интерфейс не трогается. В настройках OpenChamber выберите язык **English** — интерфейс будет русским. После применения перезагрузите окно приложения полностью (Quit в трее → запуск).',
   });
 
   const actionsRow = document.createElement('div');
@@ -43,7 +43,7 @@ host.onReady((context) => {
   root.append(actionsRow);
   const badge = mountBadge(actionsRow, { label: 'проверка…', tone: 'neutral' });
   const applyButton = mountButton(actionsRow, { label: 'Применить русский', onClick: () => void act('/apply') });
-  const restoreButton = mountButton(actionsRow, { label: 'Вернуть украинский', variant: 'outline', onClick: () => void act('/restore') });
+  const restoreButton = mountButton(actionsRow, { label: 'Вернуть английский', variant: 'outline', onClick: () => void act('/restore') });
   const refreshButton = mountButton(actionsRow, { label: 'Обновить статус', variant: 'ghost', onClick: () => void refresh() });
 
   const progress = mountProgress(root, { value: 0, label: 'Покрытие словаря' });
@@ -99,12 +99,12 @@ host.onReady((context) => {
       const status = await call('/status');
       show(status);
       const patched = status.patched === true;
-      badge.update({ label: patched ? 'русский включён' : 'украинский (оригинал)', tone: patched ? 'success' : 'neutral' });
+      badge.update({ label: patched ? 'русский включён (слот English)' : 'английский (оригинал)', tone: patched ? 'success' : 'neutral' });
       const coverage = status.coverage as Record<string, number> | null;
       if (coverage && coverage.distinctKeys > 0) {
         progress.update({
           value: Math.round(((coverage.ruKeys + coverage.enKeys) / coverage.distinctKeys) * 100),
-          label: `Перевод: ${coverage.ruKeys} рус., ${coverage.enKeys} англ., ${coverage.ukLeft} укр.`,
+          label: `Перевод: ${coverage.ruKeys} рус., ${coverage.enKeys} англ., ${coverage.left ?? coverage.ukLeft ?? 0} не в словаре`,
         });
       }
     } catch (error) {

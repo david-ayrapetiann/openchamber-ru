@@ -1,13 +1,15 @@
 // End-to-end test of the service against COPIES of the real installed
-// chunks (the installed app is never touched). Verifies:
-//   auto-apply on start, RU + EN fallback values, eggs replacement,
-//   /restore returns byte-identical originals, SIGTERM restores too.
+// chunks (the installed app is never touched). Verifies the English-slot
+// model: auto-apply on start patches the en-dict holder chunk, the eggs
+// object in the entry chunk and the Intl en entry; the uk chunk and
+// app.asar are untouched; /restore returns byte-identical originals;
+// SIGTERM/watchdog restores too.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sourceAssets = path.join(
@@ -18,59 +20,78 @@ if (!fs.existsSync(sourceAssets)) {
   console.log('SKIP: installed OpenChamber assets not found at', sourceAssets);
   process.exit(0);
 }
-const mainName = fs.readdirSync(sourceAssets).find((n) => /^uk-[\w-]+\.js$/.test(n)
-  && fs.statSync(path.join(sourceAssets, n)).size > 200_000);
-const eggsName = fs.readdirSync(sourceAssets).find((n) => /^uk-[\w-]+\.js$/.test(n)
-  && fs.statSync(path.join(sourceAssets, n)).size < 50_000
-  && fs.readFileSync(path.join(sourceAssets, n), 'utf8').includes('draftTitle'));
-if (!mainName) { console.error('main uk chunk not found'); process.exit(2); }
+
+const enDict = JSON.parse(fs.readFileSync(path.join(root, 'dict', 'en.json'), 'utf8'));
+const ruDict = JSON.parse(fs.readFileSync(path.join(root, 'dict', 'ru.json'), 'utf8'));
+const eggsRu = JSON.parse(fs.readFileSync(path.join(root, 'dict', 'eggs-ru.json'), 'utf8'));
+const pair = (k, v) => `${JSON.stringify(k)}:${JSON.stringify(v)}`;
+
+const jsFiles = () => fs.readdirSync(sourceAssets).filter((n) => n.endsWith('.js'));
+const mainProbe = pair('mobile.connect.account.noMachines', enDict['mobile.connect.account.noMachines']);
+const mainRuPair = pair('mobile.connect.account.noMachines', ruDict['mobile.connect.account.noMachines']);
+const findFile = (probe) => jsFiles().find((n) => {
+  try { return fs.readFileSync(path.join(sourceAssets, n), 'utf8').includes(probe); } catch { return false; }
+});
+const mainName = findFile(mainProbe);
+// English eggs live in the large entry chunk; small per-locale eggs
+// chunks share the shape but hold other languages — require the
+// English opener string and a large file.
+const eggsName = jsFiles().find((n) => {
+  try {
+    const p = path.join(sourceAssets, n);
+    return fs.statSync(p).size > 1_000_000
+      && fs.readFileSync(p, 'utf8').includes('draftTitle:{everyday:[')
+      && fs.readFileSync(p, 'utf8').includes('What are we working on in {project}?');
+  } catch { return false; }
+});
+const intlName = jsFiles().find((n) => {
+  try { return /en\s*:\s*["'](en-US|ru-RU)["']/.test(fs.readFileSync(path.join(sourceAssets, n), 'utf8')); } catch { return false; }
+});
+if (!mainName) { console.error('en dict holder chunk not found (probe pair mismatch)'); process.exit(2); }
+if (!eggsName) { console.error('eggs entry chunk not found'); process.exit(2); }
+console.log('main(en holder)', mainName, 'eggs(entry)', eggsName, 'intl', intlName);
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-ru-test-'));
 const assets = path.join(work, 'web-dist', 'assets');
 fs.mkdirSync(assets, { recursive: true });
 fs.writeFileSync(path.join(work, 'web-dist', 'index.html'), '<html></html>');
-// On a machine where RU is already applied the installed chunk is the
-// patched output; prefer the service backup (true Ukrainian original) so
-// the test exercises apply on a genuine original either way.
+
+// On a machine where RU is already applied the installed chunks are the
+// patched output; prefer the service backups (true originals) so the
+// test exercises apply on genuine originals either way.
 const backupDirForTest = path.join(
   process.env.USERPROFILE ?? '', '.config', 'openchamber', 'guest-data', 'openchamber-ru', 'backup',
 );
-const origBackup = fs.existsSync(backupDirForTest)
-  ? fs.readdirSync(backupDirForTest).find((n) => n.startsWith(`${mainName}.`) && n.endsWith('.orig'))
-  : null;
-if (origBackup) {
-  fs.copyFileSync(path.join(backupDirForTest, origBackup), path.join(assets, mainName));
-  console.log('using original from service backup:', origBackup);
-} else {
-  fs.copyFileSync(path.join(sourceAssets, mainName), path.join(assets, mainName));
-}
-if (eggsName) {
-  const eggsBackup = fs.existsSync(backupDirForTest)
-    ? fs.readdirSync(backupDirForTest).find((n) => n.startsWith(`${eggsName}.`) && n.endsWith('.orig'))
+function copyOriginal(name) {
+  const backup = fs.existsSync(backupDirForTest)
+    ? fs.readdirSync(backupDirForTest).filter((n) => n.startsWith(`${name}.`) && n.endsWith('.orig'))
+      .map((n) => path.join(backupDirForTest, n))
+      .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0]
     : null;
-  if (eggsBackup) fs.copyFileSync(path.join(backupDirForTest, eggsBackup), path.join(assets, eggsName));
-  else fs.copyFileSync(path.join(sourceAssets, eggsName), path.join(assets, eggsName));
+  const src = backup ?? path.join(sourceAssets, name);
+  fs.copyFileSync(src, path.join(assets, name));
+  if (backup) console.log('using original from service backup:', path.basename(src));
 }
+copyOriginal(mainName);
+copyOriginal(eggsName);
+if (intlName) copyOriginal(intlName);
+
+// A uk chunk copy proves the Ukrainian slot is never touched.
+const ukName = jsFiles().find((n) => /^uk-[\w-]+\.js$/.test(n)
+  && fs.statSync(path.join(sourceAssets, n)).size > 200_000);
+if (ukName) copyOriginal(ukName);
+
 const hash = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-const intlName = fs.readdirSync(sourceAssets).filter((n) => n.endsWith('.js')).find((n) => {
-  try { return /uk\s*:\s*["'](uk-UA|ru-RU)["']/.test(fs.readFileSync(path.join(sourceAssets, n), 'utf8')); } catch { return false; }
-});
-if (intlName) {
-  const intlBackup = fs.existsSync(backupDirForTest)
-    ? fs.readdirSync(backupDirForTest).find((n) => n.startsWith(`${intlName}.`) && n.endsWith('.orig'))
-    : null;
-  if (intlBackup) fs.copyFileSync(path.join(backupDirForTest, intlBackup), path.join(assets, intlName));
-  else fs.copyFileSync(path.join(sourceAssets, intlName), path.join(assets, intlName));
-}
+const mainHash0 = hash(path.join(assets, mainName));
+const eggsHash0 = hash(path.join(assets, eggsName));
 const intlHash0 = intlName ? hash(path.join(assets, intlName)) : null;
+const ukHash0 = ukName ? hash(path.join(assets, ukName)) : null;
 const asarSource = path.join(sourceAssets, '..', '..', 'app.asar');
 const asarCopy = path.join(work, 'app.asar');
 const hasAsar = fs.existsSync(asarSource);
 if (hasAsar) fs.copyFileSync(asarSource, asarCopy);
 const asarHash0 = hasAsar ? hash(asarCopy) : null;
-const mainHash0 = hash(path.join(assets, mainName));
-const eggsHash0 = eggsName ? hash(path.join(assets, eggsName)) : null;
-console.log('work', work, 'main', mainName, 'eggs', eggsName);
+console.log('work', work);
 
 const port = 45991;
 const token = 'test-token';
@@ -96,7 +117,7 @@ const call = async (pathname, method = 'GET', body) => {
   return res.json();
 };
 const waitHealth = async () => {
-  for (let i = 0; i < 50; i += 1) {
+  for (let i = 0; i < 80; i += 1) {
     try { const r = await call('/health'); if (r.ok) return; } catch { /* not up yet */ }
     await new Promise((r) => setTimeout(r, 200));
   }
@@ -113,49 +134,44 @@ function cleanup(ok) {
 }
 
 await waitHealth();
-await new Promise((r) => setTimeout(r, 800)); // auto-apply runs right after listen
+await new Promise((r) => setTimeout(r, 1200)); // auto-apply runs right after listen
 const status1 = await call('/status');
 assert(status1.patched === true, `auto-applied on start (coverage=${JSON.stringify(status1.coverage)})`);
+assert(status1.coverage?.ruKeys === Object.keys(ruDict).length, `all ru keys patched (${status1.coverage?.ruKeys})`);
+assert(status1.targetLocale === 'en', 'target locale is en');
 
 const section1 = await call('/status-section');
-assert(section1.rows?.length === 2 && section1.rows[0].value === 'Русский включён', 'status-section shows patched state');
+assert(section1.rows?.length === 2 && section1.rows[0].value === 'Русский включён (слот English)', 'status-section shows patched state');
 const sectionRestore = await call('/status-section', 'POST', { id: 'restore' });
-assert(sectionRestore.rows?.[0]?.value === 'Украинский (оригинал)', 'status-section action restores');
+assert(sectionRestore.rows?.[0]?.value === 'Английский (оригинал)', 'status-section action restores');
 const sectionApply = await call('/status-section', 'POST', { id: 'apply' });
-assert(sectionApply.rows?.[0]?.value === 'Русский включён', 'status-section action applies');
+assert(sectionApply.rows?.[0]?.value === 'Русский включён (слот English)', 'status-section action applies');
 
-const patchedMod = await import(`${pathToFileURL(path.join(assets, mainName)).href}?v=1`);
-assert(/^Загрузка[.…]{1,3}$/.test(patchedMod.dict['common.loading'] ?? ''), 'ru value in place');
-assert(typeof patchedMod.dict['mobile.connect.account.noMachines'] === 'string'
-  && patchedMod.dict['mobile.connect.account.noMachines'].length > 0, 'untranslated key has fallback text');
-assert(Object.keys(patchedMod.dict).length === 11843, `key count intact (${Object.keys(patchedMod.dict).length})`);
+const holderText = fs.readFileSync(path.join(assets, mainName), 'utf8');
+assert(holderText.includes(pair('common.loading', ruDict['common.loading'])), 'ru value in place');
+assert(holderText.includes(mainRuPair), 'ru noMachines value in place');
+assert(!holderText.includes(mainProbe), 'en noMachines pair replaced');
+const missingKeys = Object.keys(enDict).filter((k) => !holderText.includes(`${JSON.stringify(k)}:`));
+assert(missingKeys.length === 0, `all ${Object.keys(enDict).length} keys still present (missing=${missingKeys.length})`);
 
-if (eggsName) {
-  const eggsMod = await import(`${pathToFileURL(path.join(assets, eggsName)).href}?v=1`);
-  assert(eggsMod.copy.thinking[0] === 'думает', 'eggs replaced with Russian');
-  assert(hash(path.join(assets, eggsName)) !== eggsHash0, 'eggs file changed');
-}
+const eggsText = fs.readFileSync(path.join(assets, eggsName), 'utf8');
+assert(eggsText.includes(JSON.stringify(eggsRu.thinking[0])), 'eggs replaced with Russian');
+assert(eggsText.includes('"draftTitle":{"everyday":['), 'eggs object replaced wholesale');
+assert(!eggsText.includes('draftTitle:{everyday:['), 'english eggs object gone');
 
 if (intlName) {
   const intlContent = fs.readFileSync(path.join(assets, intlName), 'utf8');
-  assert(!/uk\s*:\s*["']uk-UA["']/.test(intlContent) && /uk\s*:\s*["']ru-RU["']/.test(intlContent), 'intl map uk-UA -> ru-RU');
+  assert(/en\s*:\s*["']ru-RU["']/.test(intlContent) && !/en\s*:\s*["']en-US["']/.test(intlContent), 'intl map en-US -> ru-RU');
+  assert(/uk\s*:\s*["']uk-UA["']/.test(intlContent), 'intl uk entry left at uk-UA');
 }
 
-if (hasAsar) {
-  const asarBuf = fs.readFileSync(asarCopy);
-  assert(asarBuf.length === fs.statSync(asarSource).size, 'asar size unchanged (same-length patch)');
-  const esc = (s) => Buffer.from([...s].map((ch) => {
-    const cp = ch.codePointAt(0);
-    return cp >= 128 ? `\\u${cp.toString(16).padStart(4, '0')}` : ch;
-  }).join(''), 'ascii');
-  assert(asarBuf.includes(esc('Копировать ссылку')), 'asar menu label replaced with Russian (escaped form)');
-  assert(!asarBuf.includes(esc('Копіювати посилання')), 'asar Ukrainian label gone');
-}
+if (ukName) assert(hash(path.join(assets, ukName)) === ukHash0, 'uk chunk untouched');
+if (hasAsar) assert(hash(asarCopy) === asarHash0, 'asar untouched in en mode');
 
 const restored = await call('/restore', 'POST', {});
 assert(restored.ok === true, '/restore ok');
 assert(hash(path.join(assets, mainName)) === mainHash0, 'main chunk byte-identical after restore');
-if (eggsName) assert(hash(path.join(assets, eggsName)) === eggsHash0, 'eggs chunk byte-identical after restore');
+assert(hash(path.join(assets, eggsName)) === eggsHash0, 'eggs chunk byte-identical after restore');
 if (intlName) assert(hash(path.join(assets, intlName)) === intlHash0, 'intl chunk byte-identical after restore');
 if (hasAsar) assert(hash(asarCopy) === asarHash0, 'asar byte-identical after restore');
 

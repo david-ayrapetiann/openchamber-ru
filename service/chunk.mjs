@@ -9,7 +9,7 @@
 
 const KEY_PATTERN = /^[A-Za-z0-9_.\-]+$/;
 
-function decodeString(raw) {
+export function decodeString(raw) {
   let out = '';
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw[i];
@@ -52,9 +52,18 @@ function decodeString(raw) {
   return out;
 }
 
+const REGEX_PREFIX_CHARS = '(,=:[!&|?{};~+-*%<>^';
+const REGEX_PREFIX_WORDS = new Set(['return', 'typeof', 'case', 'delete', 'void', 'in', 'of', 'instanceof', 'new', 'yield', 'await', 'else', 'do']);
+
 export function scanStrings(source) {
   const tokens = [];
   let i = 0;
+  let prevSig = '';
+  let prevWord = '';
+  const noteChar = (c) => {
+    if (/[A-Za-z0-9_$]/.test(c)) { prevWord += c; }
+    else if (!/\s/.test(c)) { prevSig = c; prevWord = ''; }
+  };
   while (i < source.length) {
     const ch = source[i];
     if (ch === '/' && source[i + 1] === '/') {
@@ -65,6 +74,33 @@ export function scanStrings(source) {
     if (ch === '/' && source[i + 1] === '*') {
       const end = source.indexOf('*/', i + 2);
       i = end === -1 ? source.length : end + 2;
+      continue;
+    }
+    if (ch === '/') {
+      // Regex literal vs division: heuristic on the previous significant
+      // token. Without this, quotes inside regexes derail the scanner on
+      // large mixed code+data chunks.
+      const isRegex = prevSig === '' || REGEX_PREFIX_CHARS.includes(prevSig) || REGEX_PREFIX_WORDS.has(prevWord);
+      if (isRegex) {
+        i += 1;
+        let inClass = false;
+        while (i < source.length) {
+          const c = source[i];
+          if (c === '\\') { i += 2; continue; }
+          if (c === '\n') break;
+          if (c === '[') inClass = true;
+          else if (c === ']') inClass = false;
+          else if (c === '/' && !inClass) { i += 1; break; }
+          i += 1;
+        }
+        while (i < source.length && /[a-z]/.test(source[i])) i += 1; // flags
+        prevSig = '/';
+        prevWord = '';
+        continue;
+      }
+      prevSig = '/';
+      prevWord = '';
+      i += 1;
       continue;
     }
     if (ch === '"' || ch === "'" || ch === '`') {
@@ -86,8 +122,11 @@ export function scanStrings(source) {
       }
       tokens.push({ start: i, end: Math.min(j + 1, source.length), quote, value: decodeString(raw) });
       i = j + 1;
+      prevSig = quote;
+      prevWord = '';
       continue;
     }
+    noteChar(ch);
     i += 1;
   }
   return tokens;
