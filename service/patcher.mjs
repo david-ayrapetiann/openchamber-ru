@@ -130,6 +130,22 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
     return deleted;
   }
 
+  // The Intl locale map (uk -> "uk-UA") lives in the main index chunk.
+  // Repointing it to ru-RU makes every date/month/number format Russian
+  // while the UI locale stays "uk".
+  function locateIntlChunk(assetsDir) {
+    for (const name of fs.readdirSync(assetsDir).filter((n) => n.endsWith('.js'))) {
+      const full = path.join(assetsDir, name);
+      try {
+        const stat = fs.statSync(full);
+        if (!stat.isFile() || stat.size > 12 * 1024 * 1024) continue;
+        const content = fs.readFileSync(full, 'utf8');
+        if (/uk\s*:\s*["'](uk-UA|ru-RU)["']/.test(content)) return name;
+      } catch { /* keep looking */ }
+    }
+    return null;
+  }
+
   function applyPatch() {
     const assetsDir = locateAssetsDir();
     if (!assetsDir) return { ok: false, error: 'assets-dir-not-found', hint: 'Установите путь к web-dist/assets в панели расширения.' };
@@ -141,55 +157,53 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
     const current = fs.readFileSync(mainPath);
     const currentHash = sha256(current);
 
-    if (state.main?.file === main && state.main?.patchedHash === currentHash) {
-      return { ok: true, already: true, assetsDir, main, patched: true, coverage: state.main.coverage };
+    let coverage = state.main?.coverage ?? null;
+    const mainAlready = state.main?.file === main && state.main?.patchedHash === currentHash;
+    if (!mainAlready) {
+      const { backupName, originalHash } = backupFile(main, current);
+      const source = current.toString('utf8');
+      const { source: patchedSource, stats } = transformChunk(source, pick);
+      if (patchedSource === source) {
+        // Already patched but state was lost (crash between write and state
+        // save): adopt an earlier backup of this chunk as the original.
+        const existing = fs.readdirSync(backupDir)
+          .filter((name) => name.startsWith(`${main}.`) && name.endsWith('.orig'))
+          .map((name) => ({ name, hash: sha256(fs.readFileSync(path.join(backupDir, name))) }))
+          .find((entry) => entry.hash !== currentHash);
+        if (!existing) return { ok: false, error: 'no-changes', assetsDir, main };
+        coverage = {
+          distinctKeys: stats.distinctKeys,
+          ruKeys: stats.ruKeys.size,
+          enKeys: stats.enKeys.size,
+          ukLeft: 0,
+        };
+        state.main = {
+          file: main,
+          backupName: existing.name,
+          originalHash: existing.hash,
+          patchedHash: currentHash,
+          coverage,
+          patchedAt: new Date().toISOString(),
+          adopted: true,
+        };
+      } else {
+        atomicWrite(mainPath, patchedSource);
+        coverage = {
+          distinctKeys: stats.distinctKeys,
+          ruKeys: stats.ruKeys.size,
+          enKeys: stats.enKeys.size,
+          ukLeft: stats.distinctKeys - stats.ruKeys.size - stats.enKeys.size,
+        };
+        state.main = {
+          file: main,
+          backupName,
+          originalHash,
+          patchedHash: sha256(Buffer.from(patchedSource, 'utf8')),
+          coverage,
+          patchedAt: new Date().toISOString(),
+        };
+      }
     }
-
-    const { backupName, originalHash } = backupFile(main, current);
-    const source = current.toString('utf8');
-    const { source: patchedSource, stats } = transformChunk(source, pick);
-    if (patchedSource === source) {
-      // Already patched but state was lost (crash between write and state
-      // save): adopt an earlier backup of this chunk as the original.
-      const existing = fs.readdirSync(backupDir)
-        .filter((name) => name.startsWith(`${main}.`) && name.endsWith('.orig'))
-        .map((name) => ({ name, hash: sha256(fs.readFileSync(path.join(backupDir, name))) }))
-        .find((entry) => entry.hash !== currentHash);
-      if (!existing) return { ok: false, error: 'no-changes', assetsDir, main };
-      const coverage = {
-        distinctKeys: stats.distinctKeys,
-        ruKeys: stats.ruKeys.size,
-        enKeys: stats.enKeys.size,
-        ukLeft: 0,
-      };
-      state.main = {
-        file: main,
-        backupName: existing.name,
-        originalHash: existing.hash,
-        patchedHash: currentHash,
-        coverage,
-        patchedAt: new Date().toISOString(),
-        adopted: true,
-      };
-      writeState(state);
-      return { ok: true, already: true, adoptedBackup: true, assetsDir, main, patched: true, coverage };
-    }
-    atomicWrite(mainPath, patchedSource);
-    const cacheBusted = bustHttpCache([main, eggs].filter(Boolean));
-    const coverage = {
-      distinctKeys: stats.distinctKeys,
-      ruKeys: stats.ruKeys.size,
-      enKeys: stats.enKeys.size,
-      ukLeft: stats.distinctKeys - stats.ruKeys.size - stats.enKeys.size,
-    };
-    state.main = {
-      file: main,
-      backupName,
-      originalHash,
-      patchedHash: sha256(Buffer.from(patchedSource, 'utf8')),
-      coverage,
-      patchedAt: new Date().toISOString(),
-    };
 
     if (eggs) {
       const eggsPath = path.join(assetsDir, eggs);
@@ -203,8 +217,28 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
       }
     }
 
+    const intlName = locateIntlChunk(assetsDir);
+    let intlPatched = false;
+    if (intlName) {
+      const intlPath = path.join(assetsDir, intlName);
+      const intlCurrent = fs.readFileSync(intlPath);
+      const intlHash = sha256(intlCurrent);
+      const intlAlready = state.intl?.file === intlName && state.intl?.patchedHash === intlHash;
+      if (!intlAlready) {
+        const intlSource = intlCurrent.toString('utf8');
+        if (/uk\s*:\s*["']uk-UA["']/.test(intlSource)) {
+          const intlBackup = backupFile(intlName, intlCurrent);
+          const replaced = intlSource.replace(/(uk\s*:\s*["'])uk-UA(["'])/g, '$1ru-RU$2');
+          atomicWrite(intlPath, replaced);
+          state.intl = { file: intlName, ...intlBackup, patchedHash: sha256(Buffer.from(replaced, 'utf8')) };
+          intlPatched = true;
+        }
+      }
+    }
+
+    const cacheBusted = bustHttpCache([main, eggs, intlName].filter(Boolean));
     writeState(state);
-    return { ok: true, already: false, assetsDir, main, eggs, patched: true, coverage, cacheBusted };
+    return { ok: true, already: mainAlready && !intlPatched, assetsDir, main, eggs, intl: intlName, intlPatched, patched: true, coverage, cacheBusted };
   }
 
   function restorePatch() {
@@ -212,7 +246,7 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
     if (!assetsDir) return { ok: false, error: 'assets-dir-not-found' };
     const state = readState();
     const results = [];
-    for (const slot of ['main', 'eggs']) {
+    for (const slot of ['main', 'eggs', 'intl']) {
       const entry = state[slot];
       if (!entry?.file) continue;
       const file = path.join(assetsDir, entry.file);

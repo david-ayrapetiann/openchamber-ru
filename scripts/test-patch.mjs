@@ -52,6 +52,17 @@ if (eggsName) {
   else fs.copyFileSync(path.join(sourceAssets, eggsName), path.join(assets, eggsName));
 }
 const hash = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+const intlName = fs.readdirSync(sourceAssets).filter((n) => n.endsWith('.js')).find((n) => {
+  try { return /uk\s*:\s*["'](uk-UA|ru-RU)["']/.test(fs.readFileSync(path.join(sourceAssets, n), 'utf8')); } catch { return false; }
+});
+if (intlName) {
+  const intlBackup = fs.existsSync(backupDirForTest)
+    ? fs.readdirSync(backupDirForTest).find((n) => n.startsWith(`${intlName}.`) && n.endsWith('.orig'))
+    : null;
+  if (intlBackup) fs.copyFileSync(path.join(backupDirForTest, intlBackup), path.join(assets, intlName));
+  else fs.copyFileSync(path.join(sourceAssets, intlName), path.join(assets, intlName));
+}
+const intlHash0 = intlName ? hash(path.join(assets, intlName)) : null;
 const mainHash0 = hash(path.join(assets, mainName));
 const eggsHash0 = eggsName ? hash(path.join(assets, eggsName)) : null;
 console.log('work', work, 'main', mainName, 'eggs', eggsName);
@@ -113,10 +124,16 @@ if (eggsName) {
   assert(hash(path.join(assets, eggsName)) !== eggsHash0, 'eggs file changed');
 }
 
+if (intlName) {
+  const intlContent = fs.readFileSync(path.join(assets, intlName), 'utf8');
+  assert(!/uk\s*:\s*["']uk-UA["']/.test(intlContent) && /uk\s*:\s*["']ru-RU["']/.test(intlContent), 'intl map uk-UA -> ru-RU');
+}
+
 const restored = await call('/restore', 'POST', {});
 assert(restored.ok === true, '/restore ok');
 assert(hash(path.join(assets, mainName)) === mainHash0, 'main chunk byte-identical after restore');
 if (eggsName) assert(hash(path.join(assets, eggsName)) === eggsHash0, 'eggs chunk byte-identical after restore');
+if (intlName) assert(hash(path.join(assets, intlName)) === intlHash0, 'intl chunk byte-identical after restore');
 
 await call('/apply', 'POST', {});
 assert(hash(path.join(assets, mainName)) !== mainHash0, '/apply re-patches');
