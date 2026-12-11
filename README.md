@@ -7,7 +7,7 @@
 
 **Установка в один клик** (откроет приложение, дальше останется подтвердить установку):
 
-[Установить «Русский интерфейс»](openchamber://extensions/install?url=https%3A%2F%2Fgithub.com%2FOWNER%2Fopenchamber-ru)
+[Установить «Русский интерфейс»](openchamber://extensions/install?url=https%3A%2F%2Fgithub.com%2Fdavid-ayrapetiann%2Fopenchamber-ru)
 
 ## ⚠️ С уважением к украинскому языку
 
@@ -34,7 +34,7 @@
 ## Как установить
 
 1. **Settings → Extensions → Install** и укажите git-URL этого репозитория
-   (`https://github.com/OWNER/openchamber-ru`), либо нажмите кнопку установки выше.
+   (`https://github.com/david-ayrapetiann/openchamber-ru`), либо нажмите кнопку установки выше.
 2. **Разрешите сервис** в диалоге одобрения. Честно: сервис расширения запускается отдельным
    процессом с вашими правами пользователя и модифицирует файлы установленной сборки
    (файл локали, файл пасхалок и карту Intl в `web-dist/assets`). Хост прямо предупреждает
