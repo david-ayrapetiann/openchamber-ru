@@ -60,6 +60,38 @@ const json = (res, code, body) => {
   res.end(JSON.stringify(body));
 };
 
+function statusSectionRows() {
+  const s = patcher.status();
+  if (!s.ok) {
+    return { rows: [{ kind: 'note', id: 'error', text: 'Не найдены файлы приложения. Укажите путь к assets в панели расширения.', tone: 'warning' }] };
+  }
+  const coverage = s.coverage ?? { ruKeys: 0, enKeys: 0, ukLeft: 0, distinctKeys: 0 };
+  const pct = coverage.distinctKeys > 0
+    ? Math.round(((coverage.ruKeys + coverage.enKeys) / coverage.distinctKeys) * 100)
+    : 0;
+  return {
+    rows: [
+      {
+        kind: 'line',
+        id: 'state',
+        label: 'Интерфейс',
+        dot: s.patched ? 'success' : 'warning',
+        value: s.patched ? 'Русский включён' : 'Украинский (оригинал)',
+        actions: [s.patched
+          ? { kind: 'button', id: 'restore', label: 'Вернуть украинский', variant: 'outline' }
+          : { kind: 'button', id: 'apply', label: 'Применить русский', variant: 'outline' }],
+      },
+      {
+        kind: 'line',
+        id: 'coverage',
+        label: 'Перевод',
+        content: { kind: 'bar', value: pct },
+        value: `${coverage.ruKeys} рус. · ${coverage.enKeys} англ. · ${coverage.ukLeft} укр.`,
+      },
+    ],
+  };
+}
+
 const server = http.createServer((req, res) => {
   if (token && req.headers.authorization !== `Bearer ${token}`) {
     json(res, 401, { error: 'unauthorized' });
@@ -71,6 +103,14 @@ const server = http.createServer((req, res) => {
   req.on('end', () => {
     try {
       if (url.pathname === '/health') return json(res, 200, { ok: true });
+      if (url.pathname === '/status-section') {
+        if (req.method === 'POST') {
+          const parsed = JSON.parse(body || '{}');
+          if (parsed.id === 'apply') patcher.applyPatch();
+          else if (parsed.id === 'restore') patcher.restorePatch();
+        }
+        return json(res, 200, statusSectionRows());
+      }
       if (url.pathname === '/status') return json(res, 200, patcher.status());
       if (url.pathname === '/apply' && req.method === 'POST') return json(res, 200, patcher.applyPatch());
       if (url.pathname === '/restore' && req.method === 'POST') return json(res, 200, patcher.restorePatch());

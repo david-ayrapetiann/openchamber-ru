@@ -1,4 +1,3 @@
 node_modules/
 *.ru-tmp-*
 dict-work/
-bun.lock

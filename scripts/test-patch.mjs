@@ -15,8 +15,8 @@ const sourceAssets = path.join(
   'Programs', '@openchamberelectron', 'resources', 'web-dist', 'assets',
 );
 if (!fs.existsSync(sourceAssets)) {
-  console.error('installed OpenChamber assets not found at', sourceAssets);
-  process.exit(2);
+  console.log('SKIP: installed OpenChamber assets not found at', sourceAssets);
+  process.exit(0);
 }
 const mainName = fs.readdirSync(sourceAssets).find((n) => /^uk-[\w-]+\.js$/.test(n)
   && fs.statSync(path.join(sourceAssets, n)).size > 200_000);
@@ -111,6 +111,13 @@ await waitHealth();
 await new Promise((r) => setTimeout(r, 800)); // auto-apply runs right after listen
 const status1 = await call('/status');
 assert(status1.patched === true, `auto-applied on start (coverage=${JSON.stringify(status1.coverage)})`);
+
+const section1 = await call('/status-section');
+assert(section1.rows?.length === 2 && section1.rows[0].value === 'Русский включён', 'status-section shows patched state');
+const sectionRestore = await call('/status-section', 'POST', { id: 'restore' });
+assert(sectionRestore.rows?.[0]?.value === 'Украинский (оригинал)', 'status-section action restores');
+const sectionApply = await call('/status-section', 'POST', { id: 'apply' });
+assert(sectionApply.rows?.[0]?.value === 'Русский включён', 'status-section action applies');
 
 const patchedMod = await import(`${pathToFileURL(path.join(assets, mainName)).href}?v=1`);
 assert(/^Загрузка[.…]{1,3}$/.test(patchedMod.dict['common.loading'] ?? ''), 'ru value in place');
