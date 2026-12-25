@@ -60,22 +60,27 @@
 ### Linux и системная установка в /opt
 
 Пакет `openchamber-desktop-bin` ставится в `/opt/openchamber-desktop-bin` и принадлежит root,
-поэтому писать патч рядом с оригиналами нельзя (`EACCES`). Расширение это видит и само
-переходит на **пользовательскую копию**:
+поэтому писать патч рядом с оригиналами нельзя (`EACCES`). Переменная `OPENCHAMBER_DIST_DIR`
+здесь не помогает: десктопное приложение само вычисляет `web-dist` из своих resources и
+передаёт его серверу, так что подменённый каталог оно не читает.
 
-1. копирует `web-dist` установленной сборки (≈92 МБ) в `~/.local/share/openchamber/ru-dist`;
-   при обновлении приложения копия досинхронизируется по размеру и mtime файлов, патченные
-   чанки при этом не перезатираются;
-2. патчит чанки уже в копии;
-3. создаёт `~/.local/share/applications/openchamber-desktop.desktop` с
-   `Exec=env OPENCHAMBER_DIST_DIR=~/.local/share/openchamber/ru-dist openchamber-desktop %U`
-   — это штатная переменная сервера OpenChamber, которая подменяет каталог статики.
+Рабочий путь без root — **пользовательская копия приложения**:
 
-После первого применения **закройте OpenChamber полностью и запустите из меню** — дальше
-лаунчер сам поднимает приложение с копией. Статус-секция подскажет, если нужен перезапуск
-(`restartRequired`), и покажет путь копии. Удалить копию можно вручную после «Вернуть английский».
-Каталог копии при желании задаётся полем `distDir` в `config.json` сервиса
-(`~/.config/openchamber/guest-data/openchamber-ru/config.json`).
+```bash
+~/.config/openchamber/extensions/openchamber-ru/scripts/update-app-copy.sh
+```
+
+Скрипт копирует `/opt/openchamber-desktop-bin` в `~/.local/opt/openchamber-desktop-bin`
+(≈553 МБ, на btrfs почти мгновенно), делает `web-dist` записываемым и создаёт пункт меню
+`~/.local/share/applications/openchamber-desktop.desktop` с запуском из копии. После этого
+**закройте OpenChamber полностью и запустите из меню** — сервис расширения увидит
+записываемый `resources/web-dist/assets` и пропатчит его обычным путём.
+
+- Обновился пакет OpenChamber → прогоните `update-app-copy.sh` ещё раз (rsync обновит копию),
+  перезапустите приложение: перевод накатится на новые чанки сам.
+- Альтернатива с root: `sudo chown -R $USER /opt/openchamber-desktop-bin/resources/web-dist`
+  (после каждого обновления пакета повторять).
+- Статус расширения показывает `writable: false` и подсказку, если писать некуда.
 
 **Обновление с версии 1.0.x** (где русский жил в украинском слоте): при первом запуске новой
 версии сервис сам вернёт украинский чанк, карту Intl и подписи меню в `app.asar` к оригиналу
@@ -124,7 +129,7 @@ service/chunk.mjs     токенизатор строковых литерало
 service/watchdog.mjs  detached-наблюдатель (Windows-откат без SIGTERM)
 dict/en.json          английский снапшот словаря (фолбэк), dict/ru.json — русский перевод
 dict/eggs-ru.json     русские пасхалки
-scripts/              extract-en / split-en / merge-ru (волны перевода), audit-concordance, lint-ru (эвристики), test-patch (тест на копиях чанков)
+scripts/              update-app-copy.sh (Linux /opt), extract-en / split-en / merge-ru (волны перевода), audit-concordance, lint-ru (эвристики), test-patch (тест на копиях чанков)
 docs/glossary.md      глоссарий терминов и правила тона для переводчиков и ревьюера
 .github/workflows/    CI: openchamber-guest-check на каждый push/PR
 ```

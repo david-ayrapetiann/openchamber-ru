@@ -178,6 +178,19 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
     const usingShadow = found === shadow || found.startsWith(`${shadow}${path.sep}`);
     if (!usingShadow && isWritableDir(found)) return { ok: true, assetsDir: found, mode: 'direct' };
     if (usingShadow && !isWritableDir(found)) return { ok: false, error: 'shadow-not-writable', assetsDir: found };
+    if (!usingShadow && readConfig().shadow !== true) {
+      // The installed copy is root-owned. OPENCHAMBER_DIST_DIR does not move
+      // the desktop app's dist (its main computes it from resources), so a
+      // silent shadow copy would "patch" files the app never reads. Refuse
+      // and tell the truth instead; the user runs a user-owned copy of the
+      // app (scripts/update-app-copy.sh) or makes this folder writable.
+      return {
+        ok: false,
+        error: 'assets-not-writable',
+        assetsDir: found,
+        hint: `Нет прав на запись в ${found}. Запустите пользовательскую копию приложения (scripts/update-app-copy.sh в терминале) или выполните: sudo chown -R $USER "${path.dirname(path.dirname(found))}"`,
+      };
+    }
 
     const config = readConfig();
     const sourceAssets = usingShadow
@@ -757,6 +770,8 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
       coverage: state.main?.coverage ?? null,
       dict: { ru: Object.keys(ruDict).length, en: Object.keys(enDict).length },
       dataDir,
+      writable: isWritableDir(assetsDir),
+      ...(isWritableDir(assetsDir) ? {} : { hint: 'Нет прав на запись в assets: запустите scripts/update-app-copy.sh и откройте OpenChamber из меню (пользовательская копия приложения).' }),
       ...shadowInfo(assetsDir),
     };
   }
