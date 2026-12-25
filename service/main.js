@@ -75,27 +75,40 @@ function statusSectionRows() {
   const pct = coverage.distinctKeys > 0
     ? Math.round(((coverage.ruKeys + coverage.enKeys) / coverage.distinctKeys) * 100)
     : 0;
-  return {
-    rows: [
-      {
-        kind: 'line',
-        id: 'state',
-        label: 'Интерфейс',
-        dot: s.patched ? 'success' : 'warning',
-        value: s.patched ? 'Русский включён (слот English)' : 'Английский (оригинал)',
-        actions: [s.patched
-          ? { kind: 'button', id: 'restore', label: 'Вернуть английский', variant: 'outline' }
-          : { kind: 'button', id: 'apply', label: 'Применить русский', variant: 'outline' }],
-      },
-      {
-        kind: 'line',
-        id: 'coverage',
-        label: 'Перевод',
-        content: { kind: 'bar', value: pct },
-        value: `${coverage.ruKeys} рус. · ${coverage.enKeys} англ. · ${coverage.left ?? 0} не в словаре`,
-      },
-    ],
-  };
+  const rows = [
+    {
+      kind: 'line',
+      id: 'state',
+      label: 'Интерфейс',
+      dot: s.patched ? 'success' : 'warning',
+      value: s.patched ? 'Русский включён (слот English)' : 'Английский (оригинал)',
+      actions: [s.patched
+        ? { kind: 'button', id: 'restore', label: 'Вернуть английский', variant: 'outline' }
+        : { kind: 'button', id: 'apply', label: 'Применить русский', variant: 'outline' }],
+    },
+    {
+      kind: 'line',
+      id: 'coverage',
+      label: 'Перевод',
+      content: { kind: 'bar', value: pct },
+      value: `${coverage.ruKeys} рус. · ${coverage.enKeys} англ. · ${coverage.left ?? 0} не в словаре`,
+    },
+  ];
+  if (s.restartRequired) {
+    rows.push({
+      kind: 'note',
+      id: 'restart',
+      text: `Перевод применён в пользовательскую копию (${s.shadowDir}). Полностью закройте и запустите OpenChamber из меню — лаунчер уже указывает на неё.`,
+      tone: 'warning',
+    });
+  } else if (s.mode === 'shadow') {
+    rows.push({
+      kind: 'note',
+      id: 'shadow',
+      text: `Системная сборка только для чтения — перевод живёт в пользовательской копии ${s.shadowDir}.`,
+    });
+  }
+  return { rows };
 }
 
 const server = http.createServer((req, res) => {

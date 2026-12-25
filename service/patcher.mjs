@@ -59,6 +59,162 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
     return null;
   }
 
+  // ---------------------------------------------------------------- shadow
+  // Windows installs (and user-local installs) are writable, so the patch is
+  // written next to the original chunks. A Linux package install lives in
+  // /opt and belongs to root: writing there fails with EACCES. Then we keep a
+  // user-writable copy of the whole web-dist in ~/.local/share/openchamber/
+  // ru-dist, patch that copy, and point OpenChamber at it through
+  // OPENCHAMBER_DIST_DIR (the server's own override, see resolveDistPath in
+  // the app). The copy is synced from the installed build file by file: a
+  // file whose source size/mtime did not change is left alone, so a patched
+  // chunk survives the next sync.
+
+  const DEFAULT_SHADOW_DIST = path.join(os.homedir(), '.local', 'share', 'openchamber', 'ru-dist');
+  const shadowDir = () => path.resolve(readConfig().distDir || DEFAULT_SHADOW_DIST);
+  const distEnvNow = () => {
+    const v = typeof process.env.OPENCHAMBER_DIST_DIR === 'string' ? process.env.OPENCHAMBER_DIST_DIR.trim() : '';
+    return v ? path.resolve(v) : '';
+  };
+
+  function isWritableDir(dir) {
+    try {
+      fs.accessSync(dir, fs.constants.W_OK);
+      const probe = path.join(dir, `.ru-probe-${process.pid}`);
+      fs.writeFileSync(probe, '');
+      fs.unlinkSync(probe);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function listFiles(rootDir, rel = '') {
+    const out = [];
+    let entries;
+    try {
+      entries = fs.readdirSync(path.join(rootDir, rel), { withFileTypes: true });
+    } catch {
+      return out;
+    }
+    for (const e of entries) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) out.push(...listFiles(rootDir, r));
+      else if (e.isFile()) out.push(r);
+    }
+    return out;
+  }
+
+  /** Copy the installed web-dist into the shadow, touching only files that changed upstream. */
+  function syncShadow(sourceDist, targetDist) {
+    const manifestPath = path.join(targetDist, '.sync.json');
+    let manifest = {};
+    try { manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')); } catch { /* first sync */ }
+    const sourceFiles = listFiles(sourceDist);
+    const seen = new Set();
+    let copied = 0;
+    for (const rel of sourceFiles) {
+      const src = path.join(sourceDist, rel);
+      const dst = path.join(targetDist, rel);
+      const st = fs.statSync(src);
+      const sig = `${st.size}:${Math.round(st.mtimeMs)}`;
+      seen.add(rel);
+      if (manifest[rel] === sig && fs.existsSync(dst)) continue;
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.copyFileSync(src, dst);
+      try { fs.utimesSync(dst, st.atime, st.mtime); } catch { /* cosmetic */ }
+      manifest[rel] = sig;
+      copied++;
+    }
+    let removed = 0;
+    for (const rel of Object.keys(manifest)) {
+      if (seen.has(rel)) continue;
+      try {
+        fs.rmSync(path.join(targetDist, rel), { force: true });
+        delete manifest[rel];
+        removed++;
+      } catch { /* keep the entry, try next time */ }
+    }
+    fs.mkdirSync(targetDist, { recursive: true });
+    fs.writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`, 'utf8');
+    return { copied, removed, files: sourceFiles.length };
+  }
+
+  // A user-level .desktop file with the same id shadows the system one, so
+  // launching OpenChamber from the menu starts it with OPENCHAMBER_DIST_DIR.
+  // Linux only: macOS and Windows never need the shadow.
+  function writeLauncher(distDir) {
+    if (process.platform !== 'linux') return null;
+    const dir = path.join(os.homedir(), '.local', 'share', 'applications');
+    const file = path.join(dir, 'openchamber-desktop.desktop');
+    const content = [
+      '[Desktop Entry]',
+      'Name=OpenChamber',
+      `Exec=env OPENCHAMBER_DIST_DIR=${distDir} openchamber-desktop %U`,
+      'MimeType=x-scheme-handler/openchamber;',
+      'Terminal=false',
+      'Type=Application',
+      'Icon=openchamber',
+      'StartupWMClass=openchamber',
+      'Comment=Agentic Development Environment based on OpenCode AI agent',
+      'Categories=Development;',
+      '',
+    ].join('\n');
+    try {
+      if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === content) return { file, changed: false };
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(file, content, 'utf8');
+      return { file, changed: true };
+    } catch (e) {
+      return { file, changed: false, error: String(e?.message ?? e) };
+    }
+  }
+
+  /** Where the patch can actually be written: the installed assets, or the shadow. */
+  function writablePlan() {
+    const found = locateAssetsDir();
+    if (!found) return { ok: false, error: 'assets-dir-not-found', hint: 'Установите путь к web-dist/assets в панели расширения.' };
+    const shadow = shadowDir();
+    const usingShadow = found === shadow || found.startsWith(`${shadow}${path.sep}`);
+    if (!usingShadow && isWritableDir(found)) return { ok: true, assetsDir: found, mode: 'direct' };
+    if (usingShadow && !isWritableDir(found)) return { ok: false, error: 'shadow-not-writable', assetsDir: found };
+
+    const config = readConfig();
+    const sourceAssets = usingShadow
+      ? (config.sourceAssetsDir || null)
+      : found;
+    const sourceDist = sourceAssets ? path.dirname(sourceAssets) : null;
+    const sourceValid = !!sourceDist && fs.existsSync(path.join(sourceDist, 'index.html'));
+    if (usingShadow && !sourceValid) {
+      // shadow already carries everything; patch it as is
+      return { ok: true, assetsDir: found, mode: 'shadow', shadow, resync: null };
+    }
+    if (!sourceValid) return { ok: false, error: 'assets-dir-not-found', hint: 'Установите путь к web-dist/assets в панели расширения.' };
+
+    const resync = syncShadow(sourceDist, shadow);
+    const shadowAssets = path.join(shadow, 'assets');
+    if (config.assetDir !== shadowAssets || config.sourceAssetsDir !== sourceAssets) {
+      config.assetDir = shadowAssets;
+      config.sourceAssetsDir = sourceAssets;
+      fs.writeFileSync(configPath(), `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+    }
+    const launcher = writeLauncher(shadow);
+    return { ok: true, assetsDir: shadowAssets, mode: 'shadow', shadow, sourceAssets, resync, launcher };
+  }
+
+  function shadowInfo(assetsDir) {
+    const shadow = shadowDir();
+    const usingShadow = !!assetsDir && (assetsDir === shadow || assetsDir.startsWith(`${shadow}${path.sep}`));
+    const env = distEnvNow();
+    return {
+      mode: usingShadow ? 'shadow' : 'direct',
+      shadowDir: usingShadow ? shadow : null,
+      sourceAssetsDir: readConfig().sourceAssetsDir ?? null,
+      launchedWithDistEnv: usingShadow ? env === shadow : null,
+      restartRequired: usingShadow ? env !== shadow : false,
+    };
+  }
+
   // English is the static fallback dictionary: the bundler stores it
   // inline in one large chunk (object `en:{...}`), not in a lazy en-*.js
   // module like the other locales. The English eggs copy lives as an
@@ -354,8 +510,9 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
   }
 
   function applyPatch() {
-    const assetsDir = locateAssetsDir();
-    if (!assetsDir) return { ok: false, error: 'assets-dir-not-found', hint: 'Установите путь к web-dist/assets в панели расширения.' };
+    const plan = writablePlan();
+    if (!plan.ok) return plan;
+    const assetsDir = plan.assetsDir;
     const { main, eggs } = locateChunks(assetsDir);
     if (!main) return { ok: false, error: 'en-main-chunk-not-found', assetsDir };
 
@@ -600,6 +757,7 @@ export function createPatcher({ pkgRoot, dataDir, execPath }) {
       coverage: state.main?.coverage ?? null,
       dict: { ru: Object.keys(ruDict).length, en: Object.keys(enDict).length },
       dataDir,
+      ...shadowInfo(assetsDir),
     };
   }
 
