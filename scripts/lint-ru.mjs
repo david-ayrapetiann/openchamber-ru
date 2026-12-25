@@ -107,7 +107,7 @@ for (const key of keys) {
   if (ratio > 1.7 && dst.length > 36) add('info', key, 'length', `перевод длиннее оригинала в ${ratio.toFixed(1)}×`);
   if (isLabelKey(key) && dst.length > 48) add('info', key, 'label-length', `подпись ${dst.length} символов (ориентир 48)`);
 
-  if (/[...]/.test(dst) && !/\.\.\./.test(src)) add('info', key, 'ellipsis', 'три точки вместо …');
+  if (/\.\.\./.test(dst) && !/\.\.\./.test(src)) add('info', key, 'ellipsis', 'три точки вместо …');
 
   if (/(^|[\s(«"'])(ты|тебе|тебя|твой|твоя|твоё|твои)(?=[\s,.;:!?)»"']|$)/i.test(dst)) add('warning', key, 'ty-form', 'обращение на «ты»; в словаре — «вы»');
 
