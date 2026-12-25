@@ -91,7 +91,7 @@
 
 ## Что переведено
 
-- Главный словарь интерфейса — 11 843 ключа (`dict/ru.json`), сверен аудитами: SOL-аудит на
+- Главный словарь интерфейса — 12 292 ключа (`dict/ru.json`), сверен аудитами: SOL-аудит на
   выборке 798 пар (77 находок исправлено) и контекстуальный аудит с решениями по именованию
   терминов по всему корпусу.
 - Пасхалки («думает», «Запушено в пятницу вечером»…) — переведены полностью.
@@ -124,7 +124,8 @@ service/chunk.mjs     токенизатор строковых литерало
 service/watchdog.mjs  detached-наблюдатель (Windows-откат без SIGTERM)
 dict/en.json          английский снапшот словаря (фолбэк), dict/ru.json — русский перевод
 dict/eggs-ru.json     русские пасхалки
-scripts/              extract-en / split-en / merge-ru (волны перевода), audit-concordance, test-patch (тест на копиях чанков)
+scripts/              extract-en / split-en / merge-ru (волны перевода), audit-concordance, lint-ru (эвристики), test-patch (тест на копиях чанков)
+docs/glossary.md      глоссарий терминов и правила тона для переводчиков и ревьюера
 .github/workflows/    CI: openchamber-guest-check на каждый push/PR
 ```
 
@@ -144,9 +145,11 @@ entry-чанке. Патч работает так: сервис находит 
 ```bash
 bun scripts/extract-en.mjs <checkout upstream>   # свежий dict/en.json
 bun scripts/split-en.mjs 250                      # чанки dict-work/chunk-NN.json
-# перевод чанков -> dict-work/part-NN.json (см. dict-work/GLOSSARY.md)
+# перевод чанков -> dict-work/part-NN.json (см. docs/glossary.md)
 node scripts/merge-ru.mjs                         # сборка dict/ru.json + проверка плейсхолдеров
 node scripts/audit-concordance.mjs                # конкорданс терминов/вариантов по всему корпусу
+bun scripts/lint-ru.mjs --prefix settings.voice --all   # эвристики: плейсхолдеры, латиница, длина, глоссарий
+# контекстное ревью: агент ru-i18n-reviewer (см. ~/.config/opencode/agents/ru-i18n-reviewer.md)
 node scripts/test-patch.mjs                       # тест на копиях настоящих чанков
 bunx openchamber-guest-check .                    # проверка пакета
 ```
